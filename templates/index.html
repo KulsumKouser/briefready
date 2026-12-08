@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BriefReady: turn a vague request into a clear brief</title>
+<meta name="description" content="Paste a vague client request and get a brief that separates confirmed requirements from unclear wording and missing decisions.">
+<style>
+:root{
+  --bg:#e7ecef; --panel:#fbfcfc; --sheet:#ffffff; --ink:#15202a; --muted:#566473; --line:#cdd6dc;
+  --accent:#0d5560; --accent-ink:#ffffff; --accent-soft:#dcecee;
+  --ok:#17704a; --ok-bg:#e0f2e9; --warn:#8f5700; --warn-bg:#faedcf; --miss:#a1303a; --miss-bg:#f8e2e4;
+  --field:#f4f7f8; --shadow:0 1px 2px rgba(21,32,42,.06);
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0e1419; --panel:#161e26; --sheet:#1b252f; --ink:#e7edf2; --muted:#9aa8b6; --line:#2a3744;
+    --accent:#6cc4cf; --accent-ink:#08242a; --accent-soft:#17323a;
+    --ok:#6fd1a3; --ok-bg:#15322a; --warn:#f0b960; --warn-bg:#3a2d12; --miss:#f08a91; --miss-bg:#3b1e22;
+    --field:#111a21; --shadow:none;}
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans)}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+header{padding:26px 0 8px}
+h1{margin:0;font:700 2.1rem/1.1 var(--serif);letter-spacing:-.015em}
+.tag{margin:8px 0 0;color:var(--muted);max-width:62ch}
+main{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:20px;padding:18px 0 40px;align-items:start}
+@media (max-width:900px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;box-shadow:var(--shadow)}
+.input{position:sticky;top:16px}
+@media (max-width:900px){.input{position:static}}
+h2{margin:0 0 10px;font:700 1.2rem/1.2 var(--serif)}
+textarea{width:100%;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:8px;padding:12px;resize:vertical}
+textarea:focus,button:focus-visible,[role=tab]:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#req{min-height:250px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:9px 14px}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+button:disabled{opacity:.65;cursor:wait}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center}
+.chips span{color:var(--muted);font-size:.9rem;margin-right:2px}
+.chip{padding:5px 11px;border-radius:999px;font-size:.88rem;background:var(--accent-soft);border-color:transparent;color:var(--ink)}
+.count{margin-left:auto;color:var(--muted);font-size:.85rem}
+.hint{color:var(--muted);font-size:.9rem;margin:12px 0 0}
+.notice{margin:12px 0 0;padding:9px 12px;border-radius:8px;background:var(--warn-bg);color:var(--warn);font-size:.92rem}
+.notice.error{background:var(--miss-bg);color:var(--miss)}
+
+/* empty state */
+.steps{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:14px}
+.steps li{display:grid;grid-template-columns:34px 1fr;gap:12px}
+.steps b{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:700}
+.steps p{margin:2px 0 0;color:var(--muted)}
+.steps strong{display:block}
+.legend{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+
+/* results */
+#results{display:none}
+.top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:6px}
+.top h2{margin:0}
+.mode{color:var(--muted);font-size:.86rem;margin:0 0 12px}
+.seg{display:grid;grid-template-columns:repeat(9,1fr);gap:4px}
+.seg i{height:12px;border-radius:3px;background:var(--line)}
+.seg i.on{background:var(--ok)}
+.meter-text{display:flex;flex-wrap:wrap;gap:2px 14px;margin-top:8px;font-size:.93rem}
+.open{color:var(--muted);font-size:.88rem;margin:2px 0 0}
+.tabs{display:flex;gap:2px;overflow-x:auto;margin:18px 0 0;border-bottom:1px solid var(--line)}
+[role=tab]{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:10px 12px;color:var(--muted);white-space:nowrap;font-weight:600}
+[role=tab][aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
+[role=tabpanel]{padding-top:16px}
+[role=tabpanel][hidden]{display:none}
+.filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.filters button{padding:4px 11px;border-radius:999px;font-size:.88rem}
+.filters button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.group{margin:18px 0 4px;font:700 1.02rem var(--serif)}
+.item{display:grid;grid-template-columns:96px 1fr;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+@media (max-width:520px){.item{grid-template-columns:1fr;gap:4px}}
+.mark{align-self:start;justify-self:start;padding:2px 10px;border-radius:6px;font-size:.8rem;font-weight:700}
+.mark.confirmed,.pill.confirmed{background:var(--ok-bg);color:var(--ok)}
+.mark.unclear,.pill.unclear{background:var(--warn-bg);color:var(--warn)}
+.mark.missing,.pill.missing{background:var(--miss-bg);color:var(--miss)}
+.pill{padding:3px 10px;border-radius:999px;font-size:.86rem;font-weight:600}
+.what{margin:0}
+blockquote{margin:4px 0 0;padding:0 0 0 12px;border-left:3px solid var(--line);color:var(--muted);font:italic 1rem/1.5 var(--serif)}
+.item.confirmed blockquote{border-color:var(--ok)}.item.unclear blockquote{border-color:var(--warn)}
+.note{font-size:.85rem;color:var(--warn);margin-top:2px}
+.sheet{width:100%;min-height:420px;background:var(--sheet);font:1rem/1.65 var(--serif);padding:18px 20px}
+.sheet.short{min-height:240px}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:8px;font-size:.92rem;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.show{opacity:1}
+.sr{position:absolute;left:-9999px}
+footer{color:var(--muted);font-size:.85rem;padding:0 0 30px}
+.spin{display:inline-block;width:14px;height:14px;margin-right:8px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;animation:r .8s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>BriefReady</h1>
+  <p class="tag">Paste a vague client request. Get a brief that separates what the client confirmed from what is unclear or missing, and the questions to ask back.</p>
+</header>
+<main>
+  <section class="panel input" aria-labelledby="h-in">
+    <h2 id="h-in">Client request</h2>
+    <label class="sr" for="req">Paste the client request here</label>
+    <textarea id="req" maxlength="{{ max_chars }}" placeholder="Paste the message or email your client sent you..."></textarea>
+    <div class="chips" id="chips"><span>Try an example:</span></div>
+    <div class="row">
+      <button class="primary" id="go">Create brief</button>
+      <button id="clear" type="button">Clear</button>
+      <span class="count" id="count">0 / {{ max_chars }}</span>
+    </div>
+    <p class="hint">Your request is analysed and not stored. Press Ctrl+Enter to create the brief. Everything on the right can be edited before you copy it.</p>
+    <div id="msg" role="status" aria-live="polite"></div>
+  </section>
+
+  <div>
+    <section class="panel" id="empty" aria-labelledby="h-empty">
+      <h2 id="h-empty">How it works</h2>
+      <ol class="steps">
+        <li><b>1</b><div><strong>Paste the request</strong><p>Use the client's own message, however vague it is.</p></div></li>
+        <li><b>2</b><div><strong>Review what was said</strong><p>Every point is tied to the client's exact words, or marked as missing.</p></div></li>
+        <li><b>3</b><div><strong>Edit and send</strong><p>Copy the brief, the checklist, and the questions to ask before you start.</p></div></li>
+      </ol>
+      <div class="legend">
+        <span class="pill confirmed">Confirmed: the client clearly said it</span>
+        <span class="pill unclear">Unclear: vague or hedged</span>
+        <span class="pill missing">Missing: not mentioned</span>
+      </div>
+    </section>
+
+    <section class="panel" id="results" aria-labelledby="h-out">
+      <div class="top">
+        <h2 id="h-out">Review</h2>
+        <div class="toolbar" style="margin:0">
+          <button id="copyall">Copy everything</button>
+          <button id="dl">Download .txt</button>
+        </div>
+      </div>
+      <p class="mode" id="mode"></p>
+      <div class="seg" id="seg" role="img" aria-label="Key details confirmed"></div>
+      <div class="meter-text"><strong id="mtext"></strong><span id="mlevel"></span></div>
+      <p class="open" id="mopen"></p>
+
+      <div class="tabs" role="tablist" aria-label="Results">
+        <button role="tab" id="t-review" aria-controls="p-review" aria-selected="true">Review</button>
+        <button role="tab" id="t-brief" aria-controls="p-brief" aria-selected="false" tabindex="-1">Brief</button>
+        <button role="tab" id="t-check" aria-controls="p-check" aria-selected="false" tabindex="-1">Checklist</button>
+        <button role="tab" id="t-qs" aria-controls="p-qs" aria-selected="false" tabindex="-1">Questions</button>
+        <button role="tab" id="t-msg" aria-controls="p-msg" aria-selected="false" tabindex="-1">Client message</button>
+      </div>
+
+      <div role="tabpanel" id="p-review" aria-labelledby="t-review">
+        <div class="filters" id="filters"></div>
+        <div id="items"></div>
+      </div>
+      <div role="tabpanel" id="p-brief" aria-labelledby="t-brief" hidden>
+        <textarea id="brief" class="sheet" aria-label="Draft brief, editable"></textarea>
+        <div class="toolbar"><button data-copy="brief">Copy brief</button></div>
+      </div>
+      <div role="tabpanel" id="p-check" aria-labelledby="t-check" hidden>
+        <textarea id="check" class="sheet short" aria-label="Deliverables checklist, editable"></textarea>
+        <div class="toolbar"><button data-copy="check">Copy checklist</button></div>
+      </div>
+      <div role="tabpanel" id="p-qs" aria-labelledby="t-qs" hidden>
+        <textarea id="qs" class="sheet" aria-label="Questions for the client, editable"></textarea>
+        <div class="toolbar"><button data-copy="qs">Copy questions</button></div>
+      </div>
+      <div role="tabpanel" id="p-msg" aria-labelledby="t-msg" hidden>
+        <textarea id="msgbox" class="sheet" aria-label="Message to the client, editable"></textarea>
+        <div class="toolbar"><button data-copy="msgbox">Copy message</button></div>
+      </div>
+    </section>
+  </div>
+</main>
+<footer>BriefReady by Team CodiFy. Requests are processed and not stored.</footer>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const EXAMPLES = [
+  ["Bakery website", "Hi, I need a modern website for my bakery, simple but nice. It should be ready ASAP. I want people to be able to order cakes online if possible. I will send the photos later. Budget is around Rs 25,000."],
+  ["Pet grooming app", "We want an app like Uber but for pet grooming. It should be fast and easy to use. Launch before Diwali. We have some investors waiting, so it needs to look premium. Android and iOS both."],
+  ["College fest poster", "Need a poster for our college fest. Something creative and eye-catching, you know the vibe. Should have the logo and sponsors. Needed in 3 days. Budget is \u20b92,000."]
+];
+const GROUPS = [["confirmed","Confirmed requirements"],["unclear","Unclear wording"],["missing","Missing decisions"]];
+const PRI = {high:"High", medium:"Medium", low:"Low"};
+const KEYS = [["deliverable","What to build"],["deadline","Deadline"],["budget","Budget"],["scope","Project size"],["audience","Users"],["content","Content"],["platform","Platform"],["success","Success goal"],["approval","Approval"]];
+const TABS = ["review","brief","check","qs","msg"];
+let current = [], filter = "all";
+
+const req = $("req");
+function count(){ $("count").textContent = req.value.length + " / " + req.maxLength; }
+req.addEventListener("input", count);
+req.addEventListener("keydown", e => { if((e.ctrlKey || e.metaKey) && e.key === "Enter") $("go").click(); });
+EXAMPLES.forEach(([label, text]) => {
+  const b = document.createElement("button"); b.type = "button"; b.className = "chip"; b.textContent = label;
+  b.onclick = () => { req.value = text; count(); req.focus(); };
+  $("chips").appendChild(b);
+});
+$("clear").onclick = () => {
+  req.value = ""; count(); $("results").style.display = "none"; $("empty").style.display = "block"; $("msg").innerHTML = ""; req.focus();
+};
+
+function say(kind, text){
+  const m = $("msg"); m.innerHTML = "";
+  if(!text) return;
+  const p = document.createElement("p"); p.className = "notice" + (kind === "error" ? " error" : ""); p.textContent = text; m.appendChild(p);
+}
+function toast(t){
+  const el = $("toast"); el.textContent = t; el.classList.add("show");
+  clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 1800);
+}
+
+$("go").onclick = async () => {
+  const text = req.value.trim();
+  if(text.length < 10){ say("error", "Paste a project request of at least one sentence."); return; }
+  const btn = $("go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Reading the request';
+  say("", "");
+  try{
+    const r = await fetch("/analyze", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text})});
+    const data = await r.json();
+    if(!r.ok){ say("error", data.error || "Something went wrong. Try again."); return; }
+    render(data);
+    if(data.note) say("", data.note);
+  }catch(e){
+    say("error", "Could not reach the server. Check your connection and try again.");
+  }finally{
+    btn.disabled = false; btn.textContent = "Create brief";
+  }
+};
+
+function pick(tab){
+  TABS.forEach(t => {
+    const sel = t === tab;
+    $("t-" + t).setAttribute("aria-selected", sel); $("t-" + t).tabIndex = sel ? 0 : -1;
+    $("p-" + t).hidden = !sel;
+  });
+}
+TABS.forEach((t, i) => {
+  $("t-" + t).onclick = () => pick(t);
+  $("t-" + t).onkeydown = e => {
+    if(e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const n = TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
+    pick(n); $("t-" + n).focus();
+  };
+});
+
+function renderItems(){
+  const box = $("items"); box.innerHTML = "";
+  GROUPS.forEach(([k, name]) => {
+    if(filter !== "all" && filter !== k) return;
+    const list = current.filter(i => i.label === k);
+    if(!list.length) return;
+    const g = document.createElement("div"); g.className = "group"; g.textContent = name + " (" + list.length + ")"; box.appendChild(g);
+    list.forEach(i => {
+      const d = document.createElement("article"); d.className = "item " + k;
+      const m = document.createElement("span"); m.className = "mark " + k; m.textContent = k.charAt(0).toUpperCase() + k.slice(1);
+      const c = document.createElement("div");
+      const p = document.createElement("p"); p.className = "what"; p.textContent = i.text; c.appendChild(p);
+      if(i.quote){ const q = document.createElement("blockquote"); q.textContent = "\u201C" + i.quote + "\u201D"; c.appendChild(q); }
+      if(i.note){ const n = document.createElement("div"); n.className = "note"; n.textContent = i.note; c.appendChild(n); }
+      d.appendChild(m); d.appendChild(c); box.appendChild(d);
+    });
+  });
+}
+
+function render(data){
+  current = data.items || []; filter = "all";
+  const qs = data.questions || [];
+  $("empty").style.display = "none"; $("results").style.display = "block";
+
+  const r = data.readiness;
+  const seg = $("seg"); seg.innerHTML = "";
+  if(r){
+    KEYS.forEach(([k, label]) => {
+      const i = document.createElement("i"); const open = r.open.indexOf(k) !== -1;
+      if(!open) i.className = "on"; i.title = label + (open ? ": still open" : ": confirmed"); seg.appendChild(i);
+    });
+    $("mtext").textContent = r.confirmed + " of " + r.total + " key details confirmed";
+    $("mlevel").textContent = r.level;
+    const names = {}; KEYS.forEach(([k, l]) => names[k] = l.toLowerCase());
+    $("mopen").textContent = r.open.length ? "Still open: " + r.open.map(k => names[k]).join(", ") + "." : "";
+  }
+  $("mode").textContent = data.mode === "ai"
+    ? "Analysed with AI. Every quote was checked against the original text."
+    : "Analysed with built-in rule checks. Every quote comes straight from the original text.";
+
+  const f = $("filters"); f.innerHTML = "";
+  [["all","All (" + current.length + ")"]].concat(GROUPS.map(([k, n]) => [k, n.split(" ")[0] + " (" + current.filter(i => i.label === k).length + ")"])).forEach(([k, label]) => {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.setAttribute("aria-pressed", k === "all");
+    b.onclick = () => { filter = k; [...f.children].forEach(x => x.setAttribute("aria-pressed", x === b)); renderItems(); };
+    f.appendChild(b);
+  });
+  renderItems();
+
+  $("brief").value = buildBrief(current);
+  $("check").value = buildChecklist(current);
+  $("qs").value = buildQuestions(qs);
+  $("msgbox").value = buildMessage(qs);
+  pick("review");
+  $("results").scrollIntoView({behavior:"smooth", block:"start"});
+}
+
+function buildBrief(items){
+  const by = k => items.filter(i => i.label === k);
+  let t = "PROJECT BRIEF (DRAFT)\n\n1. Confirmed requirements\n";
+  const c = by("confirmed");
+  if(!c.length) t += "- Nothing confirmed yet. To be confirmed.\n";
+  c.forEach(i => { t += "- " + i.text + "\n  Client said: \u201C" + i.quote + "\u201D\n"; });
+  t += "\n2. Unclear wording (needs clarification)\n";
+  const u = by("unclear");
+  if(!u.length) t += "- None.\n";
+  u.forEach(i => { t += "- " + i.text + (i.quote ? "\n  Client said: \u201C" + i.quote + "\u201D" : "") + "\n"; });
+  t += "\n3. Missing decisions\n";
+  const m = by("missing");
+  if(!m.length) t += "- None.\n";
+  m.forEach(i => { t += "- " + i.text + ": To be confirmed\n"; });
+  return t;
+}
+function buildChecklist(items){
+  const rows = items.filter(i => (i.category === "deliverable" || i.category === "feature") && i.label !== "missing");
+  if(!rows.length) return "[ ] To be confirmed with the client\n";
+  return rows.map(i => {
+    const n = i.name || i.text;
+    if(i.label === "confirmed") return "[ ] " + n;
+    return "[ ] " + n + " (to be confirmed" + (i.quote ? ": client said \u201C" + i.quote + "\u201D" : "") + ")";
+  }).join("\n") + "\n";
+}
+function buildQuestions(qs){
+  if(!qs.length) return "No questions generated.";
+  return qs.map((q, n) => (n + 1) + ". [" + PRI[q.priority] + "] " + q.question).join("\n");
+}
+function buildMessage(qs){
+  const top = qs.slice(0, 6);
+  if(!top.length) return "";
+  return "Hi,\n\nThanks for sending this over. Before I start, I'd like to confirm a few points so the result matches what you have in mind:\n\n" +
+    top.map((q, n) => (n + 1) + ". " + q.question).join("\n") +
+    "\n\nOnce I have your answers, I'll send you a short written brief to approve.\n\nThanks";
+}
+
+async function copyText(text){
+  try{ await navigator.clipboard.writeText(text); return true; }
+  catch(e){
+    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+    let ok = false; try{ ok = document.execCommand("copy"); }catch(_){} ta.remove(); return ok;
+  }
+}
+const done = ok => toast(ok ? "Copied" : "Copy failed. Select the text and copy it manually.");
+document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => done(await copyText($(b.dataset.copy).value)));
+function everything(){
+  return $("brief").value + "\nDELIVERABLES CHECKLIST\n" + $("check").value + "\nQUESTIONS FOR THE CLIENT\n" + $("qs").value;
+}
+$("copyall").onclick = async () => done(await copyText(everything()));
+$("dl").onclick = () => {
+  const url = URL.createObjectURL(new Blob([everything()], {type:"text/plain"}));
+  const a = document.createElement("a"); a.href = url; a.download = "briefready-brief.txt"; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+  toast("Downloaded briefready-brief.txt");
+};
+</script>
+</body>
+</html>
