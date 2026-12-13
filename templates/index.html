@@ -94,6 +94,14 @@ blockquote{margin:4px 0 0;padding:0 0 0 12px;border-left:3px solid var(--line);c
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:8px;font-size:.92rem;opacity:0;pointer-events:none;transition:opacity .2s}
 .toast.show{opacity:1}
 .sr{position:absolute;left:-9999px}
+.src{display:inline-block;margin-left:6px;padding:0 7px;border-radius:5px;font-size:.74rem;font-weight:700;background:var(--accent-soft);color:var(--ink)}
+.changes{margin:0 0 12px;padding:12px 14px;border:1px solid var(--accent);border-radius:10px;background:var(--accent-soft)}
+.changes h3{margin:0 0 6px;font:700 1rem var(--serif)}
+.changes ul{margin:6px 0 0;padding-left:18px}
+.changes li{margin:3px 0}
+.changes .k{font-weight:700}
+.k.resolved{color:var(--ok)}.k.new{color:var(--accent)}.k.conflict{color:var(--miss)}
+.replyhelp{color:var(--muted);font-size:.92rem;margin:0 0 10px}
 footer{color:var(--muted);font-size:.85rem;padding:0 0 30px}
 .spin{display:inline-block;width:14px;height:14px;margin-right:8px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;animation:r .8s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}
@@ -153,10 +161,12 @@ footer{color:var(--muted);font-size:.85rem;padding:0 0 30px}
         <button role="tab" id="t-brief" aria-controls="p-brief" aria-selected="false" tabindex="-1">Brief</button>
         <button role="tab" id="t-check" aria-controls="p-check" aria-selected="false" tabindex="-1">Checklist</button>
         <button role="tab" id="t-qs" aria-controls="p-qs" aria-selected="false" tabindex="-1">Questions</button>
+        <button role="tab" id="t-reply" aria-controls="p-reply" aria-selected="false" tabindex="-1">Client reply</button>
         <button role="tab" id="t-msg" aria-controls="p-msg" aria-selected="false" tabindex="-1">Client message</button>
       </div>
 
       <div role="tabpanel" id="p-review" aria-labelledby="t-review">
+        <div id="changes"></div>
         <div class="filters" id="filters"></div>
         <div id="items"></div>
       </div>
@@ -171,6 +181,16 @@ footer{color:var(--muted);font-size:.85rem;padding:0 0 30px}
       <div role="tabpanel" id="p-qs" aria-labelledby="t-qs" hidden>
         <textarea id="qs" class="sheet" aria-label="Questions for the client, editable"></textarea>
         <div class="toolbar"><button data-copy="qs">Copy questions</button></div>
+      </div>
+      <div role="tabpanel" id="p-reply" aria-labelledby="t-reply" hidden>
+        <p class="replyhelp">When the client answers your questions, paste their reply here. BriefReady settles the open points it finds answers to, quotes the reply as evidence, and flags any answer that conflicts with what they said before. Updating rebuilds the brief, checklist and questions, so copy any edits you want to keep first.</p>
+        <label class="sr" for="reply">Paste the client's reply</label>
+        <textarea id="reply" class="sheet short" maxlength="{{ max_chars }}" placeholder="Paste the client's reply to your questions..."></textarea>
+        <div class="toolbar">
+          <button class="primary" id="applyreply">Update brief with this reply</button>
+          <button id="resetreply" type="button">Start over from the original request</button>
+        </div>
+        <p class="hint" id="replymsg" role="status" aria-live="polite"></p>
       </div>
       <div role="tabpanel" id="p-msg" aria-labelledby="t-msg" hidden>
         <textarea id="msgbox" class="sheet" aria-label="Message to the client, editable"></textarea>
@@ -193,8 +213,9 @@ const EXAMPLES = [
 const GROUPS = [["confirmed","Confirmed requirements"],["unclear","Unclear wording"],["missing","Missing decisions"]];
 const PRI = {high:"High", medium:"Medium", low:"Low"};
 const KEYS = [["deliverable","What to build"],["deadline","Deadline"],["budget","Budget"],["scope","Project size"],["audience","Users"],["content","Content"],["platform","Platform"],["success","Success goal"],["approval","Approval"]];
-const TABS = ["review","brief","check","qs","msg"];
+const TABS = ["review","brief","check","qs","reply","msg"];
 let current = [], filter = "all";
+let state = {text:"", replies:[], first:null};
 
 const req = $("req");
 function count(){ $("count").textContent = req.value.length + " / " + req.maxLength; }
@@ -206,7 +227,7 @@ EXAMPLES.forEach(([label, text]) => {
   $("chips").appendChild(b);
 });
 $("clear").onclick = () => {
-  req.value = ""; count(); $("results").style.display = "none"; $("empty").style.display = "block"; $("msg").innerHTML = ""; req.focus();
+  req.value = ""; state = {text:"", replies:[], first:null}; count(); $("results").style.display = "none"; $("empty").style.display = "block"; $("msg").innerHTML = ""; req.focus();
 };
 
 function say(kind, text){
@@ -228,7 +249,8 @@ $("go").onclick = async () => {
     const r = await fetch("/analyze", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text})});
     const data = await r.json();
     if(!r.ok){ say("error", data.error || "Something went wrong. Try again."); return; }
-    render(data);
+    state = {text, replies:[], first:JSON.parse(JSON.stringify(data))};
+    render(data, null);
     if(data.note) say("", data.note);
   }catch(e){
     say("error", "Could not reach the server. Check your connection and try again.");
@@ -264,15 +286,17 @@ function renderItems(){
       const d = document.createElement("article"); d.className = "item " + k;
       const m = document.createElement("span"); m.className = "mark " + k; m.textContent = k.charAt(0).toUpperCase() + k.slice(1);
       const c = document.createElement("div");
-      const p = document.createElement("p"); p.className = "what"; p.textContent = i.text; c.appendChild(p);
-      if(i.quote){ const q = document.createElement("blockquote"); q.textContent = "\u201C" + i.quote + "\u201D"; c.appendChild(q); }
+            const p = document.createElement("p"); p.className = "what"; p.textContent = i.text;
+      if(i.source === "reply"){ const t = document.createElement("span"); t.className = "src"; t.textContent = "From reply"; p.appendChild(t); }
+      c.appendChild(p);
+      if(i.quote){ const q = document.createElement("blockquote"); q.textContent = (i.source === "reply" ? "Client replied: " : "") + "\u201C" + i.quote + "\u201D"; c.appendChild(q); }
       if(i.note){ const n = document.createElement("div"); n.className = "note"; n.textContent = i.note; c.appendChild(n); }
       d.appendChild(m); d.appendChild(c); box.appendChild(d);
     });
   });
 }
 
-function render(data){
+function render(data, changes){
   current = data.items || []; filter = "all";
   const qs = data.questions || [];
   $("empty").style.display = "none"; $("results").style.display = "block";
@@ -289,9 +313,12 @@ function render(data){
     const names = {}; KEYS.forEach(([k, l]) => names[k] = l.toLowerCase());
     $("mopen").textContent = r.open.length ? "Still open: " + r.open.map(k => names[k]).join(", ") + "." : "";
   }
-  $("mode").textContent = data.mode === "ai"
+  const mode = (state.first && state.first.mode) || data.mode;
+  $("mode").textContent = (mode === "ai"
     ? "Analysed with AI. Every quote was checked against the original text."
-    : "Analysed with built-in rule checks. Every quote comes straight from the original text.";
+    : "Analysed with built-in rule checks. Every quote comes straight from the original text.") +
+    (state.replies.length ? " Updated with " + state.replies.length + " client repl" + (state.replies.length === 1 ? "y." : "ies.") : "");
+  showChanges(changes, data);
 
   const f = $("filters"); f.innerHTML = "";
   [["all","All (" + current.length + ")"]].concat(GROUPS.map(([k, n]) => [k, n.split(" ")[0] + " (" + current.filter(i => i.label === k).length + ")"])).forEach(([k, label]) => {
@@ -314,11 +341,11 @@ function buildBrief(items){
   let t = "PROJECT BRIEF (DRAFT)\n\n1. Confirmed requirements\n";
   const c = by("confirmed");
   if(!c.length) t += "- Nothing confirmed yet. To be confirmed.\n";
-  c.forEach(i => { t += "- " + i.text + "\n  Client said: \u201C" + i.quote + "\u201D\n"; });
+  c.forEach(i => { t += "- " + i.text + "\n  " + (i.source === "reply" ? "Client replied: " : "Client said: ") + "\u201C" + i.quote + "\u201D\n"; });
   t += "\n2. Unclear wording (needs clarification)\n";
   const u = by("unclear");
   if(!u.length) t += "- None.\n";
-  u.forEach(i => { t += "- " + i.text + (i.quote ? "\n  Client said: \u201C" + i.quote + "\u201D" : "") + "\n"; });
+  u.forEach(i => { t += "- " + i.text + (i.quote ? "\n  " + (i.source === "reply" ? "Client replied: " : "Client said: ") + "\u201C" + i.quote + "\u201D" : "") + "\n"; });
   t += "\n3. Missing decisions\n";
   const m = by("missing");
   if(!m.length) t += "- None.\n";
@@ -345,6 +372,57 @@ function buildMessage(qs){
     top.map((q, n) => (n + 1) + ". " + q.question).join("\n") +
     "\n\nOnce I have your answers, I'll send you a short written brief to approve.\n\nThanks";
 }
+
+function showChanges(changes, data){
+  const box = $("changes"); box.innerHTML = "";
+  if(!changes || !changes.length) return;
+  const n = k => changes.filter(c => c.kind === k).length;
+  const open = current.filter(i => i.label !== "confirmed").length;
+  const d = document.createElement("div"); d.className = "changes";
+  const h = document.createElement("h3"); h.textContent = "Updated with the client's reply"; d.appendChild(h);
+  const s = document.createElement("div");
+  s.textContent = n("resolved") + " resolved, " + n("new") + " new, " + n("conflict") + (n("conflict") === 1 ? " conflict" : " conflicts") + ", " + open + " still open.";
+  d.appendChild(s);
+  const ul = document.createElement("ul");
+  changes.forEach(c => {
+    const li = document.createElement("li");
+    const k = document.createElement("span"); k.className = "k " + c.kind;
+    k.textContent = c.kind === "resolved" ? "Resolved: " : c.kind === "new" ? "New: " : "Conflict: ";
+    li.appendChild(k);
+    li.appendChild(document.createTextNode(c.kind === "resolved" ? c.was + " \u2192 " + c.now : c.kind === "conflict" ? "was " + c.was + ", now " + c.now : c.now));
+    ul.appendChild(li);
+  });
+  d.appendChild(ul); box.appendChild(d);
+}
+
+$("applyreply").onclick = async () => {
+  const reply = $("reply").value.trim(), msg = $("replymsg");
+  if(!state.text){ msg.textContent = "Create a brief from the client's request first."; return; }
+  if(reply.length < 3){ msg.textContent = "Paste the client's reply first."; return; }
+  const btn = $("applyreply"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Reading the reply'; msg.textContent = "";
+  try{
+    const r = await fetch("/reply", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({text:state.text, replies:state.replies, reply, items:current})});
+    const data = await r.json();
+    if(!r.ok){ msg.textContent = data.error || "Something went wrong. Try again."; return; }
+    if(!data.changes.length){
+      msg.textContent = "No answers to the open points were found in that reply. Try wording like \u201CThe budget is ...\u201D or \u201CThe deadline is ...\u201D.";
+      return;
+    }
+    state.replies.push(reply); $("reply").value = "";
+    render({items:data.items, questions:data.questions, readiness:data.readiness}, data.changes);
+  }catch(e){
+    msg.textContent = "Could not reach the server. Check your connection and try again.";
+  }finally{
+    btn.disabled = false; btn.textContent = "Update brief with this reply";
+  }
+};
+$("resetreply").onclick = () => {
+  if(!state.first) return;
+  state.replies = []; $("reply").value = ""; $("replymsg").textContent = "";
+  render(JSON.parse(JSON.stringify(state.first)), null);
+  toast("Back to the original brief");
+};
 
 async function copyText(text){
   try{ await navigator.clipboard.writeText(text); return true; }

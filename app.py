@@ -145,6 +145,14 @@ def norm(s):
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
+def mk(label, cat, text, quote="", note="", name="", value="", source="request", **extra):
+    """One review item. source says whether the quote comes from the request or a client reply."""
+    d = {"label": label, "category": cat, "text": text, "quote": quote, "note": note,
+         "name": name, "value": value, "source": source}
+    d.update(extra)
+    return d
+
+
 def sentences(text):
     parts = re.split(r"(?<=[.!?])\s+|\n+", text)
     return [p.strip() for p in parts if p.strip()]
@@ -166,8 +174,7 @@ def vague_items_and_questions(text, skip_terms=()):
     for written, term, why in vague_hits(text):
         if term in skip_terms:
             continue
-        items.append({"label": "unclear", "category": "other",
-                      "text": f'"{written}" is vague: {why}', "quote": written, "note": "", "name": ""})
+        items.append(mk("unclear", "other", f'"{written}" is vague: {why}', written))
         if term in TIME_WORDS:
             questions.append({"priority": "high",
                               "question": "What is the exact date you need this by?"})
@@ -183,18 +190,17 @@ def kw_name(raw):
     return NORMAL.get(k, k)
 
 
-def analyze_rules(text):
+STD_LABELS = {"deadline": "Delivery date", "budget": "Budget", "scope": "Project size",
+              "audience": "Users or customers", "content": "Content", "platform": "Platform",
+              "success": "Success goal", "approval": "Approval"}
+STD_ORDER = ["deadline", "budget", "scope", "audience", "content", "platform", "success", "approval"]
+
+
+def scan_features(text, seen, source="request"):
+    """Find deliverables and features clause by clause, so a hedge in one clause
+    does not downgrade a firm request in another. Returns (items, questions)."""
     items, questions = [], []
-    sents = sentences(text)
-
-    def add(label, cat, t, quote="", note="", name=""):
-        items.append({"label": label, "category": cat, "text": t, "quote": quote,
-                      "note": note, "name": name})
-
-    # deliverables and features: judged clause by clause, so a hedge in one
-    # clause does not downgrade a firm request in another
-    seen = set()
-    for s in sents:
+    for s in sentences(text):
         for clause in re.split(r"\s*(?:,|;|\bbut\b|\band\b)\s*", s):
             clause = clause.strip()
             if not clause:
@@ -208,43 +214,250 @@ def analyze_rules(text):
                     seen.add((cat, name))
                     shown = name.capitalize()
                     if hedge:
-                        add("unclear", cat, f'{shown} is mentioned, but only as "{hedge.group(0)}"',
-                            clause, name=shown)
+                        items.append(mk("unclear", cat, f'{shown} is mentioned, but only as "{hedge.group(0)}"',
+                                        clause, name=shown, source=source))
                         questions.append({"priority": "high",
                                           "question": f'Is {name} required or optional? You wrote "{hedge.group(0)}".'})
                     else:
-                        add("confirmed", cat, f"{shown} is requested", clause, name=shown)
+                        items.append(mk("confirmed", cat, f"{shown} is requested", clause,
+                                        name=shown, source=source))
+    return items, questions
 
-    # deadline, budget and the other standard details
+
+def find_standard(text):
+    """Deadline, budget and the other standard details: {key: (sentence, matched text)}."""
     found = {}
-    for s in sents:
+    for s in sentences(text):
         for key, rx in (("deadline", DATE), ("budget", BUDGET), *STD.items()):
             if key not in found:
                 m = rx.search(s)
                 if m:
                     found[key] = (s, m.group(0))
-    labels = {"deadline": "Delivery date", "budget": "Budget", "scope": "Project size",
-              "audience": "Users or customers", "content": "Content", "platform": "Platform",
-              "success": "Success goal", "approval": "Approval"}
-    for key in ["deadline", "budget", "scope", "audience", "content", "platform", "success", "approval"]:
-        if key in found:
-            sent, hit = found[key]
-            hit = hit.strip(" .,")
-            if key == "deadline":
-                t = "A time frame is stated"
-            elif key in ("budget", "scope", "platform"):
-                t = f"{labels[key]}: {hit}"
-            else:
-                t = f"{labels[key]} are mentioned" if key == "audience" else f"{labels[key]} is mentioned"
-            add("confirmed", key, t, sent)
-        else:
-            add("missing", key, MISSING_TEXT[key])
-            questions.append({"priority": QUESTION[key][0], "question": QUESTION[key][1]})
+    return found
 
+
+def std_item(key, sent, hit, source="request"):
+    hit = hit.strip(" .,")
+    if key == "deadline":
+        t = "A time frame is stated"
+    elif key in ("budget", "scope", "platform"):
+        t = f"{STD_LABELS[key]}: {hit}"
+    else:
+        t = f"{STD_LABELS[key]} are mentioned" if key == "audience" else f"{STD_LABELS[key]} is mentioned"
+    value = hit if key in ("budget", "deadline", "scope", "platform") else ""
+    return mk("confirmed", key, t, sent, value=value, source=source)
+
+
+def analyze_rules(text):
+    items, questions = [], []
+    f_items, f_q = scan_features(text, set())
+    items += f_items
+    questions += f_q
+    found = find_standard(text)
+    for key in STD_ORDER:
+        if key in found:
+            items.append(std_item(key, found[key][0], found[key][1]))
+        else:
+            items.append(mk("missing", key, MISSING_TEXT[key]))
+            questions.append({"priority": QUESTION[key][0], "question": QUESTION[key][1]})
     v_items, v_questions = vague_items_and_questions(text)
-    items += v_items
-    questions += v_questions
-    return items, questions
+    return items + v_items, questions + v_questions
+
+
+# ------------------------------------------------------- client reply update
+NEG = re.compile(r"\b(not|no|don't|dont|do not|skip|drop|without|no need|later|phase 2|remove|cancel|ignore|forget)\b", re.I)
+EXPLAIN = re.compile(r"\b(means?|like|such as|for example|similar|inspired|reference|style|colou?rs?|fonts?|theme|palette)\b"
+                     r"|e\.g\.|https?://", re.I)
+SYN = {"ordering": r"order\w*", "payment": r"pay\w*", "website": r"web ?site|site", "booking": r"book\w*",
+       "login": r"log ?in|sign ?in", "sign up": r"sign ?up|regist\w*", "app": r"app\b|application",
+       "mobile app": r"app\b|mobile", "online store": r"store|shop|e-?commerce", "gallery": r"gallery|photos?",
+       "reviews": r"reviews?|ratings?", "cart": r"cart|basket", "search": r"search\w*"}
+NUMWORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+
+
+def parse_amount(s):
+    m = re.search(r"(\d[\d,]*\.?\d*)\s*(k|lakhs?|thousand)?", s or "", re.I)
+    if not m:
+        return None
+    try:
+        n = float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    unit = (m.group(2) or "").lower()
+    if unit in ("k", "thousand"):
+        n *= 1000
+    elif unit.startswith("lakh"):
+        n *= 100000
+    return n
+
+
+def scope_num(s):
+    m = re.search(r"\d+|" + "|".join(NUMWORDS), s or "", re.I)
+    if not m:
+        return None
+    w = m.group(0).lower()
+    return NUMWORDS.get(w, int(w) if w.isdigit() else None)
+
+
+def differs(key, old, new):
+    if key == "budget":
+        a, b = parse_amount(old), parse_amount(new)
+        return a is not None and b is not None and a != b
+    if key == "scope":
+        a, b = scope_num(old), scope_num(new)
+        return a is not None and b is not None and a != b
+    return bool(old) and norm(old) != norm(new)
+
+
+def name_rx(name):
+    return re.compile(r"\b(?:" + SYN.get(name.lower(), re.escape(name.lower())) + r")", re.I)
+
+
+def resolve_hedged(item, sents):
+    """Look for the client answering 'is X required?'. Returns ('yes'|'no', clause) or None."""
+    rx = name_rx(item.get("name") or item["text"])
+    for s in sents:
+        for clause in re.split(r"\s*(?:,|;|\bbut\b|\band\b)\s*", s):
+            if rx.search(clause):
+                if NEG.search(clause):
+                    return "no", clause.strip()
+                if HEDGE.search(clause):
+                    continue
+                return "yes", clause.strip()
+    return None
+
+
+def questions_for(items):
+    qs = []
+    for i in items:
+        if i["label"] == "confirmed":
+            continue
+        cat = i["category"]
+        if i.get("conflict"):
+            qs.append({"priority": "high", "question": i.get("ask") or f"Which {cat} value is correct?"})
+        elif i["label"] == "missing" and cat in QUESTION:
+            qs.append({"priority": QUESTION[cat][0], "question": QUESTION[cat][1]})
+        elif i["label"] == "unclear" and cat in ("deliverable", "feature"):
+            qs.append({"priority": "high",
+                       "question": f"Is {(i.get('name') or i['text']).lower()} required or optional?"})
+        elif i["label"] == "unclear" and cat == "other" and i["quote"]:
+            if i["quote"].lower() in TIME_WORDS:
+                qs.append({"priority": "high", "question": "What is the exact date you need this by?"})
+            else:
+                qs.append({"priority": "medium",
+                           "question": f'What exactly do you mean by "{i["quote"]}"? '
+                                       "Please share an example or a clear measure."})
+    return dedupe_questions(qs)
+
+
+def apply_reply(text, replies, reply, items):
+    """Use the client's reply to settle open points. Returns the new item list and what changed."""
+    items = [dict(i) for i in items]
+    changes = []
+    sents = sentences(reply)
+    seen = set()
+    for i in items:
+        if i.get("name"):
+            seen.add(("deliverable", i["name"].lower()))
+            seen.add(("feature", i["name"].lower()))
+
+    def swap(old_list, new_item, kind="resolved"):
+        nonlocal items
+        items = [i for i in items if not any(i is o for o in old_list)]
+        items.append(new_item)
+        if old_list:
+            changes.append({"kind": "resolved", "was": old_list[0]["text"], "now": new_item["text"]})
+            for extra in old_list[1:]:
+                changes.append({"kind": "resolved", "was": extra["text"], "now": "Covered by: " + new_item["text"]})
+        else:
+            changes.append({"kind": "new", "was": "", "now": new_item["text"]})
+
+    # 1. deadline, budget and the other standard details
+    for key, (sent, hit) in find_standard(reply).items():
+        confirmed = [i for i in items if i["label"] == "confirmed" and i["category"] == key]
+        new = std_item(key, sent, hit, "reply")
+        if confirmed:
+            old = confirmed[0].get("value", "")
+            if key in ("budget", "deadline", "scope") and differs(key, old, hit.strip(" .,")):
+                if not any(i.get("conflict") and i["category"] == key and norm(i.get("value", "")) == norm(new["value"])
+                           for i in items):
+                    ask = (f'You first said "{old}" and the reply says "{new["value"]}" for the '
+                           f'{STD_LABELS[key].lower()}. Which one should I use?')
+                    items.append(mk("unclear", key, f'Conflict: {STD_LABELS[key].lower()} was "{old}", the reply says "{new["value"]}"',
+                                    sent, note="Ask the client which value is correct.", source="reply",
+                                    value=new["value"], conflict=True, ask=ask))
+                    changes.append({"kind": "conflict", "was": old, "now": new["value"]})
+            continue
+        open_items = [i for i in items if i["label"] != "confirmed" and (
+            (i["category"] == key and i["label"] == "missing") or
+            (key == "deadline" and i["category"] == "other" and i["quote"].lower() in TIME_WORDS))]
+        swap(open_items, new)
+
+    # 2. hedged deliverables and features: is it required or not?
+    for i in list(items):
+        if i["label"] == "unclear" and i["category"] in ("deliverable", "feature") and not i.get("conflict"):
+            res = resolve_hedged(i, sents)
+            if res:
+                decision, clause = res
+                name = i.get("name") or i["text"]
+                if decision == "no":
+                    new = mk("confirmed", "other", f"{name} is not required", clause, name=name,
+                             source="reply", note="The client said this is not needed.")
+                else:
+                    new = mk("confirmed", i["category"], f"{name} is requested", clause, name=name, source="reply")
+                swap([i], new)
+
+    # 3. vague words the client has now explained
+    for i in list(items):
+        if (i["label"] == "unclear" and i["category"] == "other" and i["quote"]
+                and i["quote"].lower() not in TIME_WORDS and not i.get("conflict")):
+            term = i["quote"]
+            rx = re.compile(r"(?<![\w-])" + re.escape(term) + r"(?![\w-])", re.I)
+            for s in sents:
+                if rx.search(s) and EXPLAIN.search(s):
+                    swap([i], mk("confirmed", "other", f'"{term}" is clarified', s, source="reply"))
+                    break
+
+    # 4. things the client added that were not in the request
+    n_items, _ = scan_features(reply, seen, "reply")
+    for n in n_items:
+        items.append(n)
+        changes.append({"kind": "new", "was": "", "now": n["text"]})
+    return items, changes
+
+
+def clean_state(raw, text, replies):
+    """Re-check items sent back by the browser: shape, labels, and every quote."""
+    out, nt = [], norm(text)
+    nr = [norm(r) for r in replies]
+    for it in (raw or [])[:80]:
+        if not isinstance(it, dict):
+            continue
+        label = str(it.get("label", "")).lower()
+        cat = str(it.get("category", "other")).lower()
+        t = str(it.get("text", "")).strip()[:300]
+        if label not in LABELS or not t:
+            continue
+        cat = cat if cat in CATEGORIES else "other"
+        source = "reply" if it.get("source") == "reply" else "request"
+        quote = str(it.get("quote", "") or "").strip()[:400]
+        note = str(it.get("note", "") or "")[:300]
+        if label == "missing":
+            quote = ""
+        elif quote:
+            ok = norm(quote) in nt if source == "request" else any(norm(quote) in r for r in nr)
+            if not ok:
+                quote = ""
+                if label == "confirmed":
+                    label, note = "unclear", "Moved to Unclear: no exact quote supports it."
+        elif label == "confirmed":
+            label, note = "unclear", "Moved to Unclear: no exact quote supports it."
+        extra = {}
+        if it.get("conflict"):
+            extra = {"conflict": True, "ask": str(it.get("ask", ""))[:300]}
+        out.append(mk(label, cat, t, quote, note, str(it.get("name", "") or "")[:60],
+                      str(it.get("value", "") or "")[:100], source, **extra))
+    return out
 
 
 KEY_DETAILS = ["deliverable", "deadline", "budget", "scope", "audience", "content",
@@ -330,7 +543,7 @@ def clean_items(raw, text):
             if label == "confirmed":
                 label = "unclear"
                 note = "Moved to Unclear: no exact quote from the request supports it."
-        out.append({"label": label, "category": cat, "text": t, "quote": quote, "note": note, "name": name})
+        out.append(mk(label, cat, t, quote, note, name))
     return out
 
 
@@ -399,6 +612,30 @@ def analyze():
 
     return jsonify(mode=mode, note=note, items=items, questions=dedupe_questions(questions),
                    readiness=readiness(items))
+
+
+@app.post("/reply")
+def reply_route():
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("text", "")).strip()
+    reply = str(data.get("reply", "")).strip()
+    replies = [str(r)[:MAX_CHARS] for r in (data.get("replies") or [])[:8] if isinstance(r, str)]
+    if len(text) < 10:
+        return jsonify(error="Create a brief from the client's request first."), 400
+    if len(reply) < 3:
+        return jsonify(error="Paste the client's reply first."), 400
+    if len(reply) > MAX_CHARS or len(text) > MAX_CHARS:
+        return jsonify(error=f"Keep each message under {MAX_CHARS} characters."), 400
+    ip = (request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+          or request.remote_addr or "unknown")
+    if limited(ip):
+        return jsonify(error="Too many requests from this connection. Try again in a while."), 429
+    items = clean_state(data.get("items"), text, replies)
+    if not items:
+        return jsonify(error="Create a brief from the client's request first."), 400
+    items, changes = apply_reply(text, replies, reply, items)
+    return jsonify(items=items, changes=changes, questions=questions_for(items),
+                   readiness=readiness(items), open=sum(1 for i in items if i["label"] != "confirmed"))
 
 
 if __name__ == "__main__":
