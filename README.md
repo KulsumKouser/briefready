@@ -1,58 +1,95 @@
-# BriefReady (Team CodiFy, CodeAstra India 2026, Round 2)
+# BriefReady
 
-Paste a vague client request. BriefReady returns a draft brief that separates
-**Confirmed requirements**, **Unclear wording** and **Missing decisions**, quotes the client's
-original words, builds a deliverables checklist, and lists the questions to ask the client.
-Everything is editable and can be copied.
+Paste a vague client request. BriefReady returns a brief that separates **what the client confirmed**,
+**what is unclear** and **what is missing**, quotes the client's exact words as evidence, builds a
+deliverables checklist, ranks the questions to ask back, and updates itself when the client replies.
 
-Participant: Kulsum Kouser (solo team).
+Team CodiFy (solo participant: Kulsum Kouser), CodeAstra India 2026, Round 3.
 
-## Run locally
-```bash
-pip install -r requirements.txt
-# optional: enables AI analysis. Without it the built-in rule checks are used.
-export ANTHROPIC_API_KEY=your_key      # Windows PowerShell: $env:ANTHROPIC_API_KEY="your_key"
-python app.py                          # open http://127.0.0.1:5000
+- Live product: https://briefready-vw2j.onrender.com
+  (free hosting: the first visit after a quiet period can take up to a minute to wake up)
+- Source code: https://github.com/KulsumKouser/briefready
+
+## How to use it
+1. Paste a client request, or click one of the three examples.
+2. Click **Create brief**. The left side shows the request with the evidence highlighted
+   (green = confirmed, amber = unclear). The right side lists every point.
+3. Click a highlight to see its point, or click a point to see its words in the request.
+4. Open **Questions** to see the questions to ask first, ranked by how much they block the work.
+5. When the client answers, open **Client reply**, paste the answer, and click **Update brief**.
+6. Edit the brief, checklist, questions or client message, then copy or download them.
+
+## Features
+Core (Round 2)
+- Confirmed / Unclear / Missing labels, each with an exact quote from the client
+- Server-side quote verification: a "Confirmed" point without a verified quote becomes "Unclear"
+- Vague-term detection (about 45 terms) with the reason each term is ambiguous
+- Clause-level hedge detection ("a website, and ordering if possible" confirms only the website)
+- Readiness meter: how many of 9 key details are confirmed, and which are still open
+- Editable draft brief, deliverables checklist and client message; copy buttons, copy everything, text download
+
+The three Round 3 improvements
+1. **Client reply update.** Paste the client's answer; the tool settles open points, quotes the reply as
+   evidence, turns "optional" features into required or not required, flags conflicting answers (for example a
+   changed budget) instead of overwriting, picks up newly mentioned features, and updates the meter and brief.
+2. **Click-to-highlight evidence.** The request is shown with every quote marked in place; clicking links a
+   point and its exact words in both directions, and cycles through points that share the same words.
+3. **Question ranking by impact.** Each question gets an impact score (0-100) from how much it blocks the work
+   (project size 95, deadline 90, budget 85, required-or-optional 80, platform 70, content 65, users 55,
+   success goal 50, style words 45, approver 40), plus a "blocks" label and a reason. Questions on the same topic
+   are merged, conflicts rank first, and the top three are shown as "Ask these first".
+
+Reliability and fixes since Round 2
+- Malformed JSON, wrong types, empty, too long and odd input all return clear messages, never an error page
+- Results survive a page refresh (kept only in the browser tab's session storage, never on the server)
+- A "server is waking up" message and a friendly error if the free host is slow or down
+- "some investors" is no longer flagged as vague; quantity words count only before countable things
+- Double clicks are safe: the button is disabled while working, and the same reply applied twice changes nothing
+
+## Architecture
+- `app.py`: Flask app. `POST /analyze` (analysis), `POST /reply` (client reply update), `GET /` and `GET /health`.
+- Rule engine: pattern sets for vague terms, hedges, deliverables, features, dates, budgets and eight standard
+  details, applied sentence by sentence and clause by clause.
+- `locate()` finds each quote's position in the request for the highlight view.
+- `rank_questions()` merges and scores questions; `readiness()` computes the meter.
+- Optional AI mode: if `ANTHROPIC_API_KEY` is set, an LLM proposes items and questions from a prompt that treats
+  the request as data. Every quote is then verified by the server, and the rule engine is the fallback.
+  **The deployed link runs without a key, so it uses the rule engine.**
+- `templates/index.html`: one page, vanilla JavaScript. The server is stateless: the browser sends the items back
+  with each reply, and the server re-verifies every quote before using them.
+- No database. Pasted requests are processed in memory and not stored. A per-connection rate limit protects the link.
+
+## Run it
 ```
+pip install -r requirements.txt
+py app.py            # then open http://127.0.0.1:5000
+py -m unittest -v    # 33 automated tests
+```
+Optional AI mode: set `ANTHROPIC_API_KEY` (and `LLM_MODEL`) before starting. Never commit a key.
 
-## Deploy (Render, free)
-1. Push this folder to a public GitHub repository (never commit your key).
-2. Render > New > Web Service > connect the repo. Build: `pip install -r requirements.txt`.
-   Start: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 90`.
-3. Add environment variable `ANTHROPIC_API_KEY` (optional) and `LLM_MODEL` if you want another model.
-4. Open the public URL in an incognito window and test the example request.
+Deploy (Render, free): build `pip install -r requirements.txt`; start
+`gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 90`; set `PYTHON_VERSION` to `3.12.3`.
+Every push to `main` redeploys automatically.
 
-## How it works
-1. `POST /analyze` receives the pasted request (max 4000 characters).
-2. If an API key is set, an LLM returns structured JSON: items labelled confirmed / unclear / missing,
-   each with an exact quote, plus prioritised questions.
-3. **Quote validation:** the server checks that every quote exists in the original text.
-   A "confirmed" item without a verified quote is moved to "unclear". This is how the tool avoids
-   presenting an invented detail as a fact.
-4. **Rule-based layer:** a vague-word list (modern, simple, ASAP...) and checks for deadline, budget,
-   project size, audience, content, platform, success goal and approval. It also acts as the fallback
-   if the AI call fails or no key is set, so the product always returns a result.
-5. The browser builds the editable brief (only confirmed items go into "Confirmed requirements",
-   everything else reads "To be confirmed"), the checklist and the question list.
+## Testing
+See [TESTING.md](TESTING.md): 33 automated tests, 11 end-to-end browser checks, and a manual checklist.
 
-## Completed features
-- Paste a request and create a brief in one step
-- Confirmed / Unclear / Missing labels with exact quotes from the client
-- Quote verification on the server
-- Vague-term flagging with the reason each term is ambiguous
-- Editable draft brief, deliverables checklist and client questions (questions ranked high/medium/low)
-- Copy for each part and "Copy everything"
-- Rule-based fallback, input limit, simple rate limit, no storage of requests
-- Responsive layout, light and dark mode, keyboard focus styles
+## Known limitations
+- The rule engine is keyword-based and English only; unusual wording can be missed or flagged wrongly.
+- The reply update uses rules too, so it settles points the client states plainly ("The deadline is 20 December")
+  but not answers hidden in long or indirect sentences.
+- Highlights are shown for quotes from the original request; quotes from a reply are shown under their point.
+- Applying a reply rebuilds the brief text, so manual edits to it are not kept.
+- Free hosting sleeps when idle.
 
-## Technology
-Python, Flask, Gunicorn, `requests` (LLM API call), vanilla HTML/CSS/JavaScript.
+## Roadmap
+Next (days): configure the optional AI mode on the live site; highlight reply quotes in a reply history view;
+keep manual edits across reply updates; Hindi and Kannada requests.
+Later (weeks): save projects with accounts; export to PDF and Word; templates for website, app and design projects;
+read requests from email and chat tools; estimate effort and price from the confirmed scope.
+Long term: a shared brief the client can answer inside the tool, so the loop of questions and replies happens in one place.
 
-## Planned Round 3 improvements
-1. Click a point to highlight its quote inside the original request
-2. Rank questions by how much each one blocks the work (scope, deadline, content, definition of done)
-3. Paste the client's reply and move matching Missing / Unclear points to Confirmed with the new quote
-
-## Use of AI tools
-AI assistance (Claude) was used to help plan and write this code, and optionally for the
-analysis step at runtime. The author reviewed and tested the result.
+## Use of AI tools and contributions
+Kulsum Kouser designed the product and is responsible for it: the idea, requirements, testing, deployment and
+this documentation. AI assistance (Claude) was used to help write and review the code and tests. Every part was
+run and tested before submission. Team members: 1 (solo).

@@ -246,7 +246,7 @@ const KEYS = [["deliverable","What to build"],["deadline","Deadline"],["budget",
 const TABS = ["review","brief","check","qs","reply","msg"];
 let current = [], filter = "all";
 let state = {text:"", replies:[], first:null};
-let selected = -1, viewMode = "ev";
+let selected = -1, viewMode = "ev", last = null;
 
 const req = $("req");
 function count(){ $("count").textContent = req.value.length + " / " + req.maxLength; }
@@ -258,7 +258,7 @@ EXAMPLES.forEach(([label, text]) => {
   $("chips").appendChild(b);
 });
 $("clear").onclick = () => {
-  req.value = ""; state = {text:"", replies:[], first:null}; selected = -1; $("viewbar").hidden = true; $("evwrap").hidden = true; req.hidden = false; count(); $("results").style.display = "none"; $("empty").style.display = "block"; $("msg").innerHTML = ""; req.focus();
+  req.value = ""; state = {text:"", replies:[], first:null}; selected = -1; last = null; try{ sessionStorage.removeItem("briefready"); }catch(e){} $("viewbar").hidden = true; $("evwrap").hidden = true; req.hidden = false; count(); $("results").style.display = "none"; $("empty").style.display = "block"; $("msg").innerHTML = ""; req.focus();
 };
 
 function say(kind, text){
@@ -271,20 +271,34 @@ function toast(t){
   clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 1800);
 }
 
+const SLOW = "The server is waking up. The free plan sleeps when idle, so the first request can take up to a minute. Please wait.";
+const DOWN = "The server did not answer. If it was idle it may still be waking up: wait about 30 seconds and try again.";
+async function post(url, body, onSlow){
+  const ctl = new AbortController();
+  const slow = setTimeout(onSlow, 5000), stop = setTimeout(() => ctl.abort(), 80000);
+  try{
+    return await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body), signal:ctl.signal});
+  } finally { clearTimeout(slow); clearTimeout(stop); }
+}
+async function readJson(r){
+  try{ return await r.json(); } catch(e){ return null; }
+}
+
 $("go").onclick = async () => {
   const text = req.value.trim();
   if(text.length < 10){ say("error", "Paste a project request of at least one sentence."); return; }
   const btn = $("go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Reading the request';
   say("", "");
   try{
-    const r = await fetch("/analyze", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text})});
-    const data = await r.json();
+    const r = await post("/analyze", {text}, () => say("", SLOW));
+    const data = await readJson(r);
+    if(!data){ say("error", DOWN); return; }
     if(!r.ok){ say("error", data.error || "Something went wrong. Try again."); return; }
     state = {text, replies:[], first:JSON.parse(JSON.stringify(data))};
     render(data, null);
     if(data.note) say("", data.note);
   }catch(e){
-    say("error", "Could not reach the server. Check your connection and try again.");
+    say("error", DOWN);
   }finally{
     btn.disabled = false; btn.textContent = "Create brief";
   }
@@ -330,7 +344,7 @@ function renderItems(){
   });
 }
 
-function render(data, changes){
+function render(data, changes, quiet){
   current = data.items || []; filter = "all"; selected = -1;
   const qs = data.questions || [];
   $("empty").style.display = "none"; $("results").style.display = "block";
@@ -370,7 +384,12 @@ function render(data, changes){
   renderAsk(qs);
   $("msgbox").value = buildMessage(qs);
   pick("review");
-  $("results").scrollIntoView({behavior:"smooth", block:"start"});
+  last = {items:data.items, questions:data.questions, readiness:data.readiness, mode:data.mode};
+  save();
+  if(!quiet) $("results").scrollIntoView({behavior:"smooth", block:"start"});
+}
+function save(){
+  try{ sessionStorage.setItem("briefready", JSON.stringify({state, last, viewMode})); }catch(e){}
 }
 
 function buildBrief(items){
@@ -485,8 +504,8 @@ function selectItem(idx, from){
     const el = document.querySelector('.item[data-id="' + idx + '"]'); if(el) el.scrollIntoView({behavior:"smooth", block:"center"});
   }
 }
-$("vEv").onclick = () => { viewMode = "ev"; setView("ev"); };
-$("vEd").onclick = () => { viewMode = "ed"; setView("ed"); req.focus(); };
+$("vEv").onclick = () => { viewMode = "ev"; setView("ev"); save(); };
+$("vEd").onclick = () => { viewMode = "ed"; setView("ed"); req.focus(); save(); };
 
 function showChanges(changes, data){
   const box = $("changes"); box.innerHTML = "";
@@ -516,9 +535,9 @@ $("applyreply").onclick = async () => {
   if(reply.length < 3){ msg.textContent = "Paste the client's reply first."; return; }
   const btn = $("applyreply"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Reading the reply'; msg.textContent = "";
   try{
-    const r = await fetch("/reply", {method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({text:state.text, replies:state.replies, reply, items:current})});
-    const data = await r.json();
+    const r = await post("/reply", {text:state.text, replies:state.replies, reply, items:current}, () => { msg.textContent = SLOW; });
+    const data = await readJson(r);
+    if(!data){ msg.textContent = DOWN; return; }
     if(!r.ok){ msg.textContent = data.error || "Something went wrong. Try again."; return; }
     if(!data.changes.length){
       msg.textContent = "No answers to the open points were found in that reply. Try wording like \u201CThe budget is ...\u201D or \u201CThe deadline is ...\u201D.";
@@ -527,7 +546,7 @@ $("applyreply").onclick = async () => {
     state.replies.push(reply); $("reply").value = "";
     render({items:data.items, questions:data.questions, readiness:data.readiness}, data.changes);
   }catch(e){
-    msg.textContent = "Could not reach the server. Check your connection and try again.";
+    msg.textContent = DOWN;
   }finally{
     btn.disabled = false; btn.textContent = "Update brief with this reply";
   }
@@ -557,6 +576,16 @@ $("dl").onclick = () => {
   const a = document.createElement("a"); a.href = url; a.download = "briefready-brief.txt"; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
   toast("Downloaded briefready-brief.txt");
 };
+
+(function restore(){
+  try{
+    const s = JSON.parse(sessionStorage.getItem("briefready") || "null");
+    if(!s || !s.state || !s.state.text || !s.last || !Array.isArray(s.last.items)) return;
+    state = s.state; if(!Array.isArray(state.replies)) state.replies = [];
+    req.value = state.text; count(); viewMode = s.viewMode === "ed" ? "ed" : "ev";
+    render(s.last, null, true); viewMode = s.viewMode === "ed" ? "ed" : "ev"; setView(viewMode);
+  }catch(e){ try{ sessionStorage.removeItem("briefready"); }catch(_){} }
+})();
 </script>
 </body>
 </html>

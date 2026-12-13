@@ -690,8 +690,10 @@ def health():
 
 @app.post("/analyze")
 def analyze():
-    data = request.get_json(silent=True) or {}
-    text = str(data.get("text", "")).strip()
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    text = data.get("text", "")
+    text = text.strip() if isinstance(text, str) else ""
     if len(text) < 10:
         return jsonify(error="Paste a project request of at least one sentence."), 400
     if len(text) > MAX_CHARS:
@@ -732,10 +734,15 @@ def analyze():
 
 @app.post("/reply")
 def reply_route():
-    data = request.get_json(silent=True) or {}
-    text = str(data.get("text", "")).strip()
-    reply = str(data.get("reply", "")).strip()
-    replies = [str(r)[:MAX_CHARS] for r in (data.get("replies") or [])[:8] if isinstance(r, str)]
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    text, reply = data.get("text", ""), data.get("reply", "")
+    text = text.strip() if isinstance(text, str) else ""
+    reply = reply.strip() if isinstance(reply, str) else ""
+    raw_replies, raw_items = data.get("replies") or [], data.get("items")
+    if not isinstance(raw_replies, list) or not isinstance(raw_items, list):
+        return jsonify(error="Create a brief from the client's request first."), 400
+    replies = [r[:MAX_CHARS] for r in raw_replies[:8] if isinstance(r, str)]
     if len(text) < 10:
         return jsonify(error="Create a brief from the client's request first."), 400
     if len(reply) < 3:
@@ -746,7 +753,7 @@ def reply_route():
           or request.remote_addr or "unknown")
     if limited(ip):
         return jsonify(error="Too many requests from this connection. Try again in a while."), 429
-    items = clean_state(data.get("items"), text, replies)
+    items = clean_state(raw_items, text, replies)
     if not items:
         return jsonify(error="Create a brief from the client's request first."), 400
     items, changes = apply_reply(text, replies, reply, items)
