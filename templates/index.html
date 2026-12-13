@@ -94,6 +94,19 @@ blockquote{margin:4px 0 0;padding:0 0 0 12px;border-left:3px solid var(--line);c
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:8px;font-size:.92rem;opacity:0;pointer-events:none;transition:opacity .2s}
 .toast.show{opacity:1}
 .sr{position:absolute;left:-9999px}
+[hidden]{display:none!important}
+.viewbar{display:flex;gap:6px;margin:0 0 10px}
+.viewbar button{padding:4px 12px;border-radius:999px;font-size:.88rem}
+.viewbar button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.evidence{background:var(--field);border:1px solid var(--line);border-radius:8px;padding:12px;min-height:250px;white-space:pre-wrap;line-height:1.9}
+.evidence mark{cursor:pointer;color:inherit;border-radius:4px;padding:1px 2px;border-bottom:2px solid transparent}
+.evidence mark.confirmed{background:var(--ok-bg);border-color:var(--ok)}
+.evidence mark.unclear{background:var(--warn-bg);border-color:var(--warn)}
+.evidence mark.active{outline:3px solid var(--accent);outline-offset:1px}
+.evkey{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:.85rem;color:var(--muted);margin-top:8px}
+.item[tabindex]{cursor:pointer;padding-left:8px;padding-right:8px;border-radius:6px}
+.item.sel{background:var(--accent-soft);outline:2px solid var(--accent);outline-offset:-2px}
+.tiphint{color:var(--muted);font-size:.88rem;margin:0 0 4px}
 .src{display:inline-block;margin-left:6px;padding:0 7px;border-radius:5px;font-size:.74rem;font-weight:700;background:var(--accent-soft);color:var(--ink)}
 .changes{margin:0 0 12px;padding:12px 14px;border:1px solid var(--accent);border-radius:10px;background:var(--accent-soft)}
 .changes h3{margin:0 0 6px;font:700 1rem var(--serif)}
@@ -117,7 +130,16 @@ footer{color:var(--muted);font-size:.85rem;padding:0 0 30px}
   <section class="panel input" aria-labelledby="h-in">
     <h2 id="h-in">Client request</h2>
     <label class="sr" for="req">Paste the client request here</label>
+    <div class="viewbar" id="viewbar" hidden>
+      <button type="button" id="vEv" aria-pressed="true">Evidence view</button>
+      <button type="button" id="vEd" aria-pressed="false">Edit request</button>
+    </div>
     <textarea id="req" maxlength="{{ max_chars }}" placeholder="Paste the message or email your client sent you..."></textarea>
+    <div id="evwrap" hidden>
+      <div class="evidence" id="evidence" aria-label="Your client's request with the evidence highlighted"></div>
+      <div class="evkey"><span class="pill confirmed">Confirmed</span><span class="pill unclear">Unclear</span><span>Click a highlight to see its point. Click a point to see its words.</span></div>
+      <p class="hint" id="evnote"></p>
+    </div>
     <div class="chips" id="chips"><span>Try an example:</span></div>
     <div class="row">
       <button class="primary" id="go">Create brief</button>
@@ -167,6 +189,7 @@ footer{color:var(--muted);font-size:.85rem;padding:0 0 30px}
 
       <div role="tabpanel" id="p-review" aria-labelledby="t-review">
         <div id="changes"></div>
+        <p class="tiphint">Click any point to see the client's exact words highlighted in the request.</p>
         <div class="filters" id="filters"></div>
         <div id="items"></div>
       </div>
@@ -216,6 +239,7 @@ const KEYS = [["deliverable","What to build"],["deadline","Deadline"],["budget",
 const TABS = ["review","brief","check","qs","reply","msg"];
 let current = [], filter = "all";
 let state = {text:"", replies:[], first:null};
+let selected = -1, viewMode = "ev";
 
 const req = $("req");
 function count(){ $("count").textContent = req.value.length + " / " + req.maxLength; }
@@ -227,7 +251,7 @@ EXAMPLES.forEach(([label, text]) => {
   $("chips").appendChild(b);
 });
 $("clear").onclick = () => {
-  req.value = ""; state = {text:"", replies:[], first:null}; count(); $("results").style.display = "none"; $("empty").style.display = "block"; $("msg").innerHTML = ""; req.focus();
+  req.value = ""; state = {text:"", replies:[], first:null}; selected = -1; $("viewbar").hidden = true; $("evwrap").hidden = true; req.hidden = false; count(); $("results").style.display = "none"; $("empty").style.display = "block"; $("msg").innerHTML = ""; req.focus();
 };
 
 function say(kind, text){
@@ -279,11 +303,14 @@ function renderItems(){
   const box = $("items"); box.innerHTML = "";
   GROUPS.forEach(([k, name]) => {
     if(filter !== "all" && filter !== k) return;
-    const list = current.filter(i => i.label === k);
+    const list = current.map((it, idx) => ({it, idx})).filter(x => x.it.label === k);
     if(!list.length) return;
     const g = document.createElement("div"); g.className = "group"; g.textContent = name + " (" + list.length + ")"; box.appendChild(g);
-    list.forEach(i => {
-      const d = document.createElement("article"); d.className = "item " + k;
+    list.forEach(({it: i, idx}) => {
+      const d = document.createElement("article"); d.className = "item " + k + (idx === selected ? " sel" : "");
+      d.dataset.id = idx; d.tabIndex = 0; d.setAttribute("role", "button");
+      d.onclick = () => selectItem(idx, "item");
+      d.onkeydown = e => { if(e.key === "Enter" || e.key === " "){ e.preventDefault(); selectItem(idx, "item"); } };
       const m = document.createElement("span"); m.className = "mark " + k; m.textContent = k.charAt(0).toUpperCase() + k.slice(1);
       const c = document.createElement("div");
             const p = document.createElement("p"); p.className = "what"; p.textContent = i.text;
@@ -297,7 +324,7 @@ function renderItems(){
 }
 
 function render(data, changes){
-  current = data.items || []; filter = "all";
+  current = data.items || []; filter = "all"; selected = -1;
   const qs = data.questions || [];
   $("empty").style.display = "none"; $("results").style.display = "block";
 
@@ -322,11 +349,13 @@ function render(data, changes){
 
   const f = $("filters"); f.innerHTML = "";
   [["all","All (" + current.length + ")"]].concat(GROUPS.map(([k, n]) => [k, n.split(" ")[0] + " (" + current.filter(i => i.label === k).length + ")"])).forEach(([k, label]) => {
-    const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.setAttribute("aria-pressed", k === "all");
-    b.onclick = () => { filter = k; [...f.children].forEach(x => x.setAttribute("aria-pressed", x === b)); renderItems(); };
+    const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.dataset.f = k; b.setAttribute("aria-pressed", k === "all");
+    b.onclick = () => setFilter(k);
     f.appendChild(b);
   });
   renderItems();
+  if(!changes) viewMode = "ev";
+  $("viewbar").hidden = false; setView(viewMode);
 
   $("brief").value = buildBrief(current);
   $("check").value = buildChecklist(current);
@@ -372,6 +401,65 @@ function buildMessage(qs){
     top.map((q, n) => (n + 1) + ". " + q.question).join("\n") +
     "\n\nOnce I have your answers, I'll send you a short written brief to approve.\n\nThanks";
 }
+
+function setFilter(k){
+  filter = k;
+  [...$("filters").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.f === k));
+  renderItems();
+}
+function setView(v){
+  const ev = v === "ev" && !!state.text;
+  $("evwrap").hidden = !ev; req.hidden = ev;
+  $("vEv").setAttribute("aria-pressed", ev); $("vEd").setAttribute("aria-pressed", !ev);
+  if(ev){
+    $("evnote").textContent = req.value.trim() !== state.text ? "You changed the request. Press Create brief to refresh the highlights." : "";
+    paintEvidence();
+  }
+}
+function paintEvidence(){
+  const box = $("evidence"); box.innerHTML = "";
+  const text = state.text; if(!text) return;
+  const spans = [];
+  current.forEach((it, idx) => {
+    if(it.label !== "missing" && it.source !== "reply" && it.start >= 0 && it.end > it.start) spans.push({a:it.start, b:it.end, idx, label:it.label});
+  });
+  const cuts = new Set([0, text.length]);
+  spans.forEach(s => { cuts.add(s.a); cuts.add(s.b); });
+  const pts = [...cuts].filter(x => x >= 0 && x <= text.length).sort((x, y) => x - y);
+  for(let k = 0; k < pts.length - 1; k++){
+    const a = pts[k], b = pts[k + 1];
+    if(a === b) continue;
+    const cover = spans.filter(s => s.a <= a && s.b >= b);
+    const piece = text.slice(a, b);
+    if(!cover.length){ box.appendChild(document.createTextNode(piece)); continue; }
+    const m = document.createElement("mark"); m.textContent = piece;
+    m.className = cover.some(c => c.label === "unclear") ? "unclear" : "confirmed";
+    if(cover.some(c => c.idx === selected)) m.classList.add("active");
+    const ids = cover.map(c => c.idx);
+    m.tabIndex = 0; m.setAttribute("role", "button");
+    m.title = ids.length === 1 ? current[ids[0]].text : ids.length + " points share these words. Click again to cycle.";
+    m.onclick = () => selectItem(ids[(ids.indexOf(selected) + 1) % ids.length], "ev");
+    m.onkeydown = e => { if(e.key === "Enter" || e.key === " "){ e.preventDefault(); m.onclick(); } };
+    box.appendChild(m);
+  }
+}
+function selectItem(idx, from){
+  const it = current[idx]; if(!it) return;
+  selected = idx;
+  if(from === "ev"){ pick("review"); if(filter !== "all") setFilter("all"); }
+  const hasSpan = it.label !== "missing" && it.source !== "reply" && it.start >= 0;
+  if(from === "item" && hasSpan && viewMode !== "ev"){ viewMode = "ev"; setView("ev"); }
+  renderItems(); if(!$("evwrap").hidden) paintEvidence();
+  if(from === "item"){
+    if(hasSpan){ const m = document.querySelector(".evidence mark.active"); if(m) m.scrollIntoView({behavior:"smooth", block:"nearest"}); }
+    else toast(it.label === "missing" ? "Nothing in the request covers this point. That is why it is missing." :
+                it.source === "reply" ? "This point comes from the client's reply, shown under the point." : "No exact words to highlight for this point.");
+  } else {
+    const el = document.querySelector('.item[data-id="' + idx + '"]'); if(el) el.scrollIntoView({behavior:"smooth", block:"center"});
+  }
+}
+$("vEv").onclick = () => { viewMode = "ev"; setView("ev"); };
+$("vEd").onclick = () => { viewMode = "ed"; setView("ed"); req.focus(); };
 
 function showChanges(changes, data){
   const box = $("changes"); box.innerHTML = "";

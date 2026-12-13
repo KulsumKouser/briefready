@@ -426,6 +426,26 @@ def apply_reply(text, replies, reply, items):
     return items, changes
 
 
+def locate(text, quote):
+    """Where does this quote sit in the text? Whitespace-flexible, so line breaks do not matter."""
+    parts = [re.escape(p) for p in (quote or "").split()]
+    if not parts:
+        return None
+    m = re.search(r"\s+".join(parts), text, re.I)
+    return (m.start(), m.end()) if m else None
+
+
+def add_positions(items, text):
+    """Give every item that quotes the request its start and end position in that request."""
+    for i in items:
+        i["start"] = i["end"] = -1
+        if i.get("source") != "reply" and i.get("quote") and i["label"] != "missing":
+            span = locate(text, i["quote"])
+            if span:
+                i["start"], i["end"] = span
+    return items
+
+
 def clean_state(raw, text, replies):
     """Re-check items sent back by the browser: shape, labels, and every quote."""
     out, nt = [], norm(text)
@@ -610,6 +630,7 @@ def analyze():
     if not items:
         items, questions = analyze_rules(text)
 
+    add_positions(items, text)
     return jsonify(mode=mode, note=note, items=items, questions=dedupe_questions(questions),
                    readiness=readiness(items))
 
@@ -634,6 +655,7 @@ def reply_route():
     if not items:
         return jsonify(error="Create a brief from the client's request first."), 400
     items, changes = apply_reply(text, replies, reply, items)
+    add_positions(items, text)
     return jsonify(items=items, changes=changes, questions=questions_for(items),
                    readiness=readiness(items), open=sum(1 for i in items if i["label"] != "confirmed"))
 
