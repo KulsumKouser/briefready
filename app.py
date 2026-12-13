@@ -158,11 +158,20 @@ def sentences(text):
     return [p.strip() for p in parts if p.strip()]
 
 
+QTY = {"some", "a few", "several", "many"}
+QTY_NOUNS = (r"(?:pages?|screens?|features?|sections?|modules?|users?|products?|items?|photos?|images?|"
+             r"languages?|videos?|reports?|members?|options?|colou?rs?|logos?|designs?|revisions?|rounds?|"
+             r"banners?|posters?)")
+
+
 def vague_hits(text):
     """Return (term as written in the request, explanation) for each vague term found."""
     found, seen = [], set()
     for term, why in VAGUE:
-        m = re.search(r"(?<![\w-])" + re.escape(term) + r"(?![\w-])", text, re.I)
+        pat = r"(?<![\w-])" + re.escape(term) + r"(?![\w-])"
+        if term in QTY:
+            pat += r"(?=\s+(?:[\w-]+\s+){0,2}" + QTY_NOUNS + r"\b)"
+        m = re.search(pat, text, re.I)
         if m and term not in seen:
             seen.add(term)
             found.append((m.group(0), term, why))
@@ -327,27 +336,108 @@ def resolve_hedged(item, sents):
     return None
 
 
-def questions_for(items):
-    qs = []
+# How much does an unanswered question block the work? Score 0-100 by topic.
+TOPICS = {
+    "conflict": (98, "everything that depends on this value", "Two different answers would change the price, the plan and the result."),
+    "scope": (95, "the estimate, the design and the timeline", "Without the size of the project nobody can price or plan the work."),
+    "deadline": (90, "the schedule and the price", "The date decides how much can be done, and whether the job is possible at all."),
+    "budget": (85, "what you can offer", "The budget decides which option you can quote."),
+    "optional": (80, "the scope of the project", "Required or optional changes how much work there is."),
+    "platform": (70, "the technology choice", "The platform decides what is built and how."),
+    "content": (65, "the design and the launch date", "Late content is the most common cause of delay."),
+    "audience": (55, "the design and the features", "Knowing the users shapes what is worth building."),
+    "success": (50, "the priorities", "A clear goal tells you what to build first."),
+    "style": (45, "the design direction", "Taste words mean different things to different people."),
+    "approval": (40, "review rounds and delays", "An unclear approver is a common source of late changes."),
+    "other": (35, "the details", "This helps remove guesswork."),
+}
+TOPIC_RX = [
+    ("conflict", r"first said|which one should i use"),
+    ("deadline", r"\b(date|deadline|when|delivery|launch|timeline|milestone)\b"),
+    ("budget", r"\b(budget|cost|price|pay|fee|rates?)\b"),
+    ("scope", r"\b(pages?|screens?|how big|size|how many|number of|features)\b"),
+    ("platform", r"\b(platform|android|ios|web|mobile|technology|stack|hosting)\b"),
+    ("content", r"\b(content|photos?|images?|logo|text|copy|material|assets)\b"),
+    ("audience", r"\b(users?|customers?|audience|visitors)\b"),
+    ("success", r"\b(success|goal|objective|result|measure|kpi)\b"),
+    ("approval", r"\b(approv\w*|sign[- ]?off|feedback|revisions?|rounds?)\b"),
+]
+
+
+def classify(question):
+    q = question.lower()
+    for topic, rx in TOPIC_RX:
+        if re.search(rx, q):
+            return topic
+    return "other"
+
+
+def raw_questions(items):
+    """One candidate question per open point. Points on the same topic are merged."""
+    out, style, optional = [], [], []
+    has_deadline = any(i["label"] == "confirmed" and i["category"] == "deadline" for i in items)
     for i in items:
         if i["label"] == "confirmed":
             continue
-        cat = i["category"]
+        cat, quote = i["category"], i.get("quote", "")
         if i.get("conflict"):
-            qs.append({"priority": "high", "question": i.get("ask") or f"Which {cat} value is correct?"})
+            out.append({"question": i.get("ask") or f"Which {cat} value is correct?", "topic": "conflict",
+                        "key": "conflict:" + cat, "boost": 0})
         elif i["label"] == "missing" and cat in QUESTION:
-            qs.append({"priority": QUESTION[cat][0], "question": QUESTION[cat][1]})
+            out.append({"question": QUESTION[cat][1], "topic": cat, "key": cat, "boost": 0})
         elif i["label"] == "unclear" and cat in ("deliverable", "feature"):
-            qs.append({"priority": "high",
-                       "question": f"Is {(i.get('name') or i['text']).lower()} required or optional?"})
-        elif i["label"] == "unclear" and cat == "other" and i["quote"]:
-            if i["quote"].lower() in TIME_WORDS:
-                qs.append({"priority": "high", "question": "What is the exact date you need this by?"})
+            optional.append((i.get("name") or i["text"]).lower())
+        elif i["label"] == "unclear" and cat == "other" and quote:
+            low = quote.lower()
+            if low in TIME_WORDS:
+                if not has_deadline:
+                    out.append({"question": f'You wrote "{quote}". What is the exact date you need this by?',
+                                "topic": "deadline", "key": "deadline", "boost": 1})
+            elif low in QTY:
+                out.append({"question": f'You wrote "{quote}". How many exactly?',
+                            "topic": "scope", "key": "scope", "boost": 1})
             else:
-                qs.append({"priority": "medium",
-                           "question": f'What exactly do you mean by "{i["quote"]}"? '
-                                       "Please share an example or a clear measure."})
-    return dedupe_questions(qs)
+                style.append(quote)
+    if optional:
+        q = (f"Is {optional[0]} required or optional?" if len(optional) == 1 else
+             "Which of these are required and which are optional: " + ", ".join(optional) + "?")
+        out.append({"question": q, "topic": "optional", "key": "optional", "boost": len(optional) - 1})
+    if style:
+        q = (f'What exactly do you mean by "{style[0]}"? Please share an example or a clear measure.'
+             if len(style) == 1 else
+             "You used these words: " + ", ".join(f'"{t}"' for t in style) +
+             ". What does each one mean for you? A link to an example you like is enough.")
+        out.append({"question": q, "topic": "style", "key": "style", "boost": len(style) - 1})
+    return out
+
+
+def rank_questions(raw):
+    """Merge questions on the same topic, score each by how much it blocks the work, rank them."""
+    merged = {}
+    for r in raw:
+        k = r.get("key") or r["topic"]
+        if k in merged:
+            m = merged[k]
+            m["boost"] = max(m["boost"], r.get("boost", 0)) + 1
+            if r["question"].startswith("You wrote") and not m["question"].startswith("You wrote"):
+                m["question"] = r["question"]
+        else:
+            merged[k] = {"question": r["question"], "topic": r["topic"], "boost": r.get("boost", 0)}
+    ranked = []
+    for m in merged.values():
+        base, blocks, why = TOPICS.get(m["topic"], TOPICS["other"])
+        impact = min(100, base + min(m["boost"], 3) * 3)
+        ranked.append({"question": m["question"], "topic": m["topic"], "impact": impact, "blocks": blocks,
+                       "why": why, "priority": "high" if impact >= 80 else "medium" if impact >= 55 else "low"})
+    ranked.sort(key=lambda r: -r["impact"])
+    for n, r in enumerate(ranked, 1):
+        r["rank"] = n
+        r["ask_first"] = n <= 3 and r["impact"] >= 60
+    return ranked[:14]
+
+
+def questions_for(items):
+    return rank_questions(raw_questions(items))
 
 
 def apply_reply(text, replies, reply, items):
@@ -611,27 +701,32 @@ def analyze():
     if limited(ip):
         return jsonify(error="Too many requests from this connection. Try again in a while."), 429
 
-    mode, note, items, questions = "rules", "", [], []
+    mode, note, items, llm_q = "rules", "", [], []
     if os.environ.get("ANTHROPIC_API_KEY"):
         try:
             raw = call_llm(text)
             items = clean_items(raw.get("items"), text)
-            questions = clean_questions(raw.get("questions"))
+            llm_q = clean_questions(raw.get("questions"))
             if items:
                 mode = "ai"
                 covered = norm(" ".join(i["text"] + " " + i["quote"] for i in items))
                 skip = {t for _, t, _ in vague_hits(text) if t in covered}
-                v_items, v_q = vague_items_and_questions(text, skip_terms=skip)
+                v_items, _ = vague_items_and_questions(text, skip_terms=skip)
                 items += v_items
-                questions += v_q
         except Exception:
             note = "AI analysis was unavailable, so the built-in rule checks were used."
-            items, questions = [], []
+            items, llm_q, mode = [], [], "rules"
     if not items:
-        items, questions = analyze_rules(text)
+        items, _ = analyze_rules(text)
+        mode = "rules"
 
     add_positions(items, text)
-    return jsonify(mode=mode, note=note, items=items, questions=dedupe_questions(questions),
+    if mode == "ai":
+        questions = rank_questions([dict(q, topic=classify(q["question"]), key=classify(q["question"]), boost=0)
+                                    for q in llm_q] + raw_questions(items))
+    else:
+        questions = questions_for(items)
+    return jsonify(mode=mode, note=note, items=items, questions=questions,
                    readiness=readiness(items))
 
 

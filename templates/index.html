@@ -106,6 +106,11 @@ blockquote{margin:4px 0 0;padding:0 0 0 12px;border-left:3px solid var(--line);c
 .evkey{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:.85rem;color:var(--muted);margin-top:8px}
 .item[tabindex]{cursor:pointer;padding-left:8px;padding-right:8px;border-radius:6px}
 .item.sel{background:var(--accent-soft);outline:2px solid var(--accent);outline-offset:-2px}
+.askcard{display:grid;grid-template-columns:34px 1fr;gap:12px;padding:12px;margin:0 0 10px;border:1px solid var(--accent);border-radius:10px;background:var(--accent-soft)}
+.askcard b{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--accent);color:var(--accent-ink)}
+.askcard p{margin:0}
+.askcard .meta{color:var(--muted);font-size:.88rem;margin-top:4px}
+.askhead{margin:0 0 8px;font:700 1rem var(--serif)}
 .tiphint{color:var(--muted);font-size:.88rem;margin:0 0 4px}
 .src{display:inline-block;margin-left:6px;padding:0 7px;border-radius:5px;font-size:.74rem;font-weight:700;background:var(--accent-soft);color:var(--ink)}
 .changes{margin:0 0 12px;padding:12px 14px;border:1px solid var(--accent);border-radius:10px;background:var(--accent-soft)}
@@ -202,6 +207,8 @@ footer{color:var(--muted);font-size:.85rem;padding:0 0 30px}
         <div class="toolbar"><button data-copy="check">Copy checklist</button></div>
       </div>
       <div role="tabpanel" id="p-qs" aria-labelledby="t-qs" hidden>
+        <div id="askfirst"></div>
+        <p class="replyhelp">Impact is a score out of 100 for how much an unanswered question blocks the work. Edit the full list below.</p>
         <textarea id="qs" class="sheet" aria-label="Questions for the client, editable"></textarea>
         <div class="toolbar"><button data-copy="qs">Copy questions</button></div>
       </div>
@@ -360,6 +367,7 @@ function render(data, changes){
   $("brief").value = buildBrief(current);
   $("check").value = buildChecklist(current);
   $("qs").value = buildQuestions(qs);
+  renderAsk(qs);
   $("msgbox").value = buildMessage(qs);
   pick("review");
   $("results").scrollIntoView({behavior:"smooth", block:"start"});
@@ -392,7 +400,26 @@ function buildChecklist(items){
 }
 function buildQuestions(qs){
   if(!qs.length) return "No questions generated.";
-  return qs.map((q, n) => (n + 1) + ". [" + PRI[q.priority] + "] " + q.question).join("\n");
+  const first = qs.filter(q => q.ask_first), rest = qs.filter(q => !q.ask_first);
+  let t = "";
+  if(first.length){ t += "ASK FIRST\n"; first.forEach(q => { t += q.rank + ". " + q.question + "  (blocks " + q.blocks + ")\n"; }); t += "\n"; }
+  if(rest.length){ if(first.length) t += "ALSO ASK\n"; rest.forEach(q => { t += q.rank + ". " + q.question + "\n"; }); }
+  return t.trim();
+}
+function renderAsk(qs){
+  const box = $("askfirst"); box.innerHTML = "";
+  const first = qs.filter(q => q.ask_first);
+  if(!first.length) return;
+  const h = document.createElement("div"); h.className = "askhead"; h.textContent = "Ask these first"; box.appendChild(h);
+  first.forEach(q => {
+    const c = document.createElement("div"); c.className = "askcard";
+    const n = document.createElement("b"); n.textContent = q.rank; c.appendChild(n);
+    const d = document.createElement("div");
+    const p = document.createElement("p"); p.textContent = q.question; d.appendChild(p);
+    const m = document.createElement("div"); m.className = "meta";
+    m.textContent = "Blocks " + q.blocks + ". Impact " + q.impact + "/100. " + q.why; d.appendChild(m);
+    c.appendChild(d); box.appendChild(c);
+  });
 }
 function buildMessage(qs){
   const top = qs.slice(0, 6);
